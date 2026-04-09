@@ -34,7 +34,7 @@ BRANCH_NAME=$(git rev-parse --abbrev-ref HEAD)
 
 # Clone KernelSU Driver
 echo "📥 Cloning KernelSU Drivers..."
-curl -LSs "https://raw.githubusercontent.com/Mr-Morat/KernelSU-Next/stable/kernel/setup.sh" | bash -s legacy_susfs
+git submodule update --init --recursive
 
 # Build Kernel
 echo "🛠️ Building kernel..."
