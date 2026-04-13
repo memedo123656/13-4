@@ -1,47 +1,85 @@
-name: build Stable
+name: Build Stable
+
 on:
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [AOSP, MIUI-OOS]
 
     steps:
     - name: 🔄 Checkout Code
       uses: actions/checkout@v4
-      
+
     - name: ⏰ Prepare timezone
       run: |
-        sudo rm /etc/localtime
+        sudo rm -f /etc/localtime
         sudo ln -s /usr/share/zoneinfo/Asia/Jakarta /etc/localtime
-        
+
     - name: 📦 Install Dependencies
       run: |
         sudo apt update -y
-        sudo apt install bc cpio flex bison aptitude git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev -y
-        
+        sudo apt install -y bc cpio flex bison aptitude git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev zip
+
     - name: 🔧 Clone Toolchains
       run: |
-        mkdir clang && cd clang && curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" && chmod a+x antman && ./antman -S && ./antman --patch=glibc && cd ..
+        mkdir -p clang && cd clang
+        curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+        chmod a+x antman
+        ./antman -S
+        ./antman --patch=glibc
+        cd ..
+
         git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
         git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
-        
+
     - name: ⚙️ Setup Environment
       run: |
         echo "BUILD_TIME=$(TZ=Asia/Jakarta date '+%d%m%Y-%H%M')" >> $GITHUB_ENV
         echo "CLANG_PATH=$GITHUB_WORKSPACE/clang" >> $GITHUB_ENV
         echo "GCC64_PATH=$GITHUB_WORKSPACE/gcc64" >> $GITHUB_ENV
         echo "GCC32_PATH=$GITHUB_WORKSPACE/gcc32" >> $GITHUB_ENV
-        
+
     - name: 📥 Clone kernelSU-Next
-      run: git submodule update --init --recursive
-      
+      run: |
+        git submodule update --init --recursive
+
     - name: 📅 Set BUILD DATE
       run: |
         echo "BUILD_DATE='\"$(TZ=Asia/Jakarta date '+%b %d %Y')\"'" >> $GITHUB_ENV
-      
-    - name: 🛠️ Build Kernel
+
+    - name: 🛠️ Build Kernel (${{ matrix.variant }})
       run: |
+        CYAN='\033[0;36m'
+        YELLOW='\033[1;33m'
+        GREEN='\033[0;32m'
+        NC='\033[0m'
+
+        apply_panel_dimensions() {
+          local w=$1 h=$2
+          local files=(
+            "arch/arm64/boot/dts/qcom/xiaomi/sweet/dsi-panel-k6-38-0e-0b-fhd-dsc-video.dtsi"
+            "arch/arm64/boot/dts/qcom/xiaomi/sweet/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi"
+          )
+          echo -e "${CYAN}Setting panel size → ${w} × ${h}${NC}"
+          for f in "${files[@]}"; do
+            if [ -f "$f" ]; then
+              sed -i "s/\(qcom,mdss-pan-physical-width-dimension[[:space:]]*=[[:space:]]*< *\)[0-9]\+/\1${w}/" "$f"
+              sed -i "s/\(qcom,mdss-pan-physical-height-dimension[[:space:]]*=[[:space:]]*< *\)[0-9]\+/\1${h}/" "$f"
+            fi
+          done
+        }
+
+        echo -e "${YELLOW}Applying panel config...${NC}"
+        if [[ "${{ matrix.variant }}" == "AOSP" ]]; then
+          apply_panel_dimensions 70 155
+        else
+          apply_panel_dimensions 695 1546
+        fi
+
         export ARCH=arm64
         export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
         export KBUILD_BUILD_USER=MiDoNaSR
@@ -49,30 +87,44 @@ jobs:
         export KBUILD_COMPILER_STRING="$CLANG_PATH/clang"
         export BUILD_DATE=$BUILD_DATE
         export CFLAGS_EXTRA="-DBUILD_DATE=$BUILD_DATE"
+
         make O=out ARCH=arm64 sweet_defconfig
         make -j$(nproc --all) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang \
           CLANG_TRIPLE=$CLANG_PATH/aarch64-linux-gnu- \
           CROSS_COMPILE=$GCC64_PATH/bin/aarch64-elf- \
           CROSS_COMPILE_ARM32=$GCC32_PATH/bin/arm-eabi-
+
         mv out/.config out/sweet_defconfig.txt
-        
-    - name: 💾 Upload configs
+
+    - name: 💾 Upload configs (${{ matrix.variant }})
       uses: actions/upload-artifact@v4
       with:
-        name: configs-${{ env.BUILD_TIME }}
+        name: configs-${{ matrix.variant }}-${{ env.BUILD_TIME }}
         path: out/sweet_defconfig.txt
-        
-    - name: 📂 Clone Anykernel3 & Zip
+
+    - name: 📂 Clone AnyKernel3 & Zip (${{ matrix.variant }})
       run: |
         git clone --depth=1 https://github.com/MiDoNaSR545/AnyKernel3 AnyKernel3
+
         cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
         cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
         cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
+
         cd AnyKernel3
-        zip -r "../StriXotic-MeMeDo-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip" *
-        
-    - name: 📤 Upload Flashable zip
+        zip -r "../StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip" *
+
+    - name: 📤 Upload Artifact (${{ matrix.variant }})
       uses: actions/upload-artifact@v4
       with:
-        name: StriXotic-MeMeDo-${{ github.ref_name }}-${{ env.BUILD_TIME }}
-        path: AnyKernel3/*
+        name: StriXotic-MeMeDo-${{ matrix.variant }}-${{ env.BUILD_TIME }}
+        path: StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip
+
+    # ✅ NEW: Upload to GitHub Release (NO ZIP-IN-ZIP)
+    - name: 🚀 Upload to Release (${{ matrix.variant }})
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: build-${{ env.BUILD_TIME }}
+        name: StriXotic Kernel ${{ env.BUILD_TIME }}
+        files: StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
