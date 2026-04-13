@@ -3,6 +3,10 @@ name: Build Stable
 on:
   workflow_dispatch:
 
+# Required permissions for creating GitHub Releases
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,7 +26,7 @@ jobs:
     - name: 📦 Install Dependencies
       run: |
         sudo apt update -y
-        sudo apt install -y bc cpio flex bison aptitude git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev zip
+        sudo apt install -y bc cpio flex bison aptitude git python-is-python3 tar aria2 perl wget curl lz4 libssl-dev
 
     - name: 🔧 Clone Toolchains
       run: |
@@ -32,7 +36,6 @@ jobs:
         ./antman -S
         ./antman --patch=glibc
         cd ..
-
         git clone https://github.com/greenforce-project/gcc-arm64 -b main --depth=1 gcc64
         git clone https://github.com/greenforce-project/gcc-arm -b main --depth=1 gcc32
 
@@ -64,7 +67,7 @@ jobs:
             "arch/arm64/boot/dts/qcom/xiaomi/sweet/dsi-panel-k6-38-0e-0b-fhd-dsc-video.dtsi"
             "arch/arm64/boot/dts/qcom/xiaomi/sweet/dsi-panel-k6-38-0c-0a-fhd-dsc-video.dtsi"
           )
-          echo -e "${CYAN}Setting panel size → ${w} × ${h}${NC}"
+          echo -e "${CYAN}Setting panel size → ${w} × ${h} mm${NC}"
           for f in "${files[@]}"; do
             if [ -f "$f" ]; then
               sed -i "s/\(qcom,mdss-pan-physical-width-dimension[[:space:]]*=[[:space:]]*< *\)[0-9]\+/\1${w}/" "$f"
@@ -73,12 +76,13 @@ jobs:
           done
         }
 
-        echo -e "${YELLOW}Applying panel config...${NC}"
+        echo -e "${YELLOW}\nApplying panel dimensions for ${{ matrix.variant }}...${NC}"
         if [[ "${{ matrix.variant }}" == "AOSP" ]]; then
           apply_panel_dimensions 70 155
         else
           apply_panel_dimensions 695 1546
         fi
+        echo -e "${GREEN}Panel dimensions applied${NC}"
 
         export ARCH=arm64
         export PATH="$CLANG_PATH/bin:$GCC64_PATH/bin:$GCC32_PATH/bin:$PATH"
@@ -102,29 +106,39 @@ jobs:
         name: configs-${{ matrix.variant }}-${{ env.BUILD_TIME }}
         path: out/sweet_defconfig.txt
 
-    - name: 📂 Clone AnyKernel3 & Zip (${{ matrix.variant }})
+    - name: 📂 Clone Anykernel3 & Zip (${{ matrix.variant }})
       run: |
         git clone --depth=1 https://github.com/MiDoNaSR545/AnyKernel3 AnyKernel3
-
+        
         cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
         cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo.img
         cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb.img
-
+        
+        echo "Creating flashable zip for ${{ matrix.variant }}..."
+        
         cd AnyKernel3
-        zip -r "../StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip" *
+        zip -r "../StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip" ./* \
+          -x "*/.git/*" "*.git*" "README.md"
 
-    - name: 📤 Upload Artifact (${{ matrix.variant }})
+        echo "Zip created successfully"
+
+    - name: 📤 Upload Flashable zip (${{ matrix.variant }})
       uses: actions/upload-artifact@v4
       with:
-        name: StriXotic-MeMeDo-${{ matrix.variant }}-${{ env.BUILD_TIME }}
+        name: StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}
         path: StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip
 
-    # ✅ NEW: Upload to GitHub Release (NO ZIP-IN-ZIP)
-    - name: 🚀 Upload to Release (${{ matrix.variant }})
+    # ←←← Add your release step here (example) ←←←
+    - name: 🚀 Create GitHub Release
+      if: matrix.variant == 'AOSP'   # or remove if you want release for every variant
       uses: softprops/action-gh-release@v2
       with:
+        files: |
+          StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip
         tag_name: build-${{ env.BUILD_TIME }}
-        name: StriXotic Kernel ${{ env.BUILD_TIME }}
-        files: StriXotic-MeMeDo-${{ matrix.variant }}-${{ github.ref_name }}-${{ env.BUILD_TIME }}.zip
+        name: Build ${{ env.BUILD_TIME }}
+        draft: false
+        prerelease: false
+        generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
